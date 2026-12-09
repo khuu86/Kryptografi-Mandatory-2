@@ -1,40 +1,42 @@
-#!/usr/bin/python3
+import os
 from socket import *
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 SERVER_NAME = "localhost"
 SERVER_PORT = 20000
+UDP_PORT = 20001
 
 client_socket = socket(AF_INET, SOCK_STREAM)
 client_socket.connect((SERVER_NAME, SERVER_PORT))
+print("Connected to server via TCP.")
 
-# Modtag login-prompt fra serveren
-prompt = client_socket.recv(2048).decode()
-print(prompt, end="")
+# Generer AES-256 nøgle og send den over UDP
+key = AESGCM.generate_key(bit_length=256)
+aesgcm = AESGCM(key)
 
-# Send den oprindelige kode '1234'
-code = input()
-client_socket.send(code.encode())
+udp_socket = socket(AF_INET, SOCK_DGRAM)
+udp_socket.sendto(key, (SERVER_NAME, UDP_PORT))
+udp_socket.close()
+print("AES key sent via UDP.")
 
-# Modtag resultatet af verificeringen
-authentication_response = client_socket.recv(2048).decode()
-print(authentication_response)
-
-# Luk hvis koden er forkert
-if authentication_response == "Hash mismatch, disconnected.":
-    client_socket.close()
-    exit()
-
-# Chat starter først efter korrekt authentication
+# Chat starter direkte efter nøgleudveksling
 while True:
     message = input("Message: ")
 
+    # Krypter beskeden med en unik 12-byte nonce
+    nonce = os.urandom(12)
+    ciphertext = aesgcm.encrypt(nonce, message.encode(), None)
+    client_socket.send(nonce + ciphertext)
+
     if not message or message == "STOP":
-        client_socket.send(message.encode())
         break
 
-    client_socket.send(message.encode())
+    # Modtag krypteret svar fra serveren og dekrypter det
+    encrypted_reply = client_socket.recv(2048)
+    reply_nonce = encrypted_reply[:12]
+    reply_ciphertext = encrypted_reply[12:]
 
-    modified_message = client_socket.recv(2048)
-    print("From server:", modified_message.decode())
+    decrypted_reply = aesgcm.decrypt(reply_nonce, reply_ciphertext, None)
+    print("From server:", decrypted_reply.decode())
 
 client_socket.close()

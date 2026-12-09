@@ -1,56 +1,55 @@
-#!/usr/bin/python3
+import os
+import threading
 from socket import *
-import threading # brug threading for at flere klienter kan sende beskeder på samme tid
-from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
-
-password_hasher = PasswordHasher()
-
-# Genereret midlertidig hash: python3 -c "from argon2 import PasswordHasher; print(PasswordHasher().hash('1234'))" 
-STORED_HASH = "$argon2id$v=19$m=65536,t=3,p=4$o6kmtal9+D+3bjdGgDxS3Q$J0MdpJSo7DAiLRrOSudQCijIOsQGhVaqdNmWDSNLCAo"
-
-def verify_code(code):
-    try:
-        return password_hasher.verify(STORED_HASH, code)
-    except VerifyMismatchError:
-        return False
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 SERVER_PORT = 20000
+UDP_PORT = 20001
+
+# Opsæt UDP-socket til at modtage AES-nøglen
+udp_socket = socket(AF_INET, SOCK_DGRAM)
+udp_socket.bind(("", UDP_PORT))
+
 def handle_client(connection, address):
     print(f"Client connected: {address}")
 
-    # Login skal ske før chatten starter
-    connection.send(b"Enter code: ")
+    # Modtag AES-256 nøglen fra klienten over UDP
+    key, udp_address = udp_socket.recvfrom(2048)
+    aesgcm = AESGCM(key)
+    print(f"Received AES key via UDP from {udp_address}")
 
-    code = connection.recv(2048).decode().strip()
-
-    if verify_code(code):
-        connection.send(b"Hash match, you are connected.")
-        print(f"Authentication successful: {address}")
-    else:
-        connection.send(b"Hash mismatch, disconnected.")
-        connection.close()
-        print(f"Authentication failed: {address}")
-        return
-
-    # Chat-loopet starter først efter korrekt login
+    # Chat-loopet starter direkte efter nøgleudveksling
     while True:
-        message = connection.recv(2048)
-        if not message:
+        encrypted_data = connection.recv(2048)
+        if not encrypted_data:
             break
-        message = message.decode().strip()
+
+        # Adskil de første 12 bytes (nonce) fra resten (ciphertext)
+        nonce = encrypted_data[:12]
+        ciphertext = encrypted_data[12:]
+
+        # Dekrypter beskeden
+        plaintext = aesgcm.decrypt(nonce, ciphertext, None)
+        message = plaintext.decode().strip()
+        print(f"Decrypted from client: {message}")
+
         if message == "STOP":
             break
-        connection.send(message.encode())
+
+        # Krypter svaret med en ny nonce og send tilbage
+        new_nonce = os.urandom(12)
+        encrypted_reply = aesgcm.encrypt(new_nonce, message.encode(), None)
+        connection.send(new_nonce + encrypted_reply)
+
     connection.close()
     print(f"Client disconnected: {address}")
 
 server_socket = socket(AF_INET, SOCK_STREAM)
-server_socket.setsockopt(SOL_SOCKET, SO_REUSEADDR, 1) # lærer Alex's metode til genbrug af port
+server_socket.setsockopt(SOL_SOCKET, SO_REUSEADDR, 1)
 server_socket.bind(("", SERVER_PORT))
 server_socket.listen()
 
-print(f"Server listening on port {SERVER_PORT}")
+print(f"Server listening on TCP port {SERVER_PORT} and UDP port {UDP_PORT}")
 
 while True:
     connection, address = server_socket.accept()
